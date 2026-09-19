@@ -18,52 +18,49 @@ A modal text editor inspired by Neovim, built with Rust.
 ## Features
 
 - **Modal Editing**: Normal, Insert, Command, and **Visual** modes.
-- **Vim-like Keybindings**: `hjkl` navigation, `i` for insert, `v` for visual, `:w`, `:q` commands.
+- **Undo / Redo History**: Fast and robust `u` (undo) and `Ctrl+r` (redo).
+- **Vim-like Keybindings**: `hjkl`, `w`, `b`, `e`, `0`, `$`, `gg`, `G`, `dd`, `yy`, `o`, `O`, `a`, `A`, `i`, `v`, `:w`, `:q`, `:q!`.
+- **In-Buffer Live Hex Color Badges**: Automatic detection of `#RRGGBB` hex colors with live colored swatch badges (`■ #ff79c6`) right in the terminal buffer.
+- **Inline Ghost Math Evaluator**: Auto-evaluates expressions (e.g. `//= 1024 * 768`) and renders results in ghost text with `Tab` to insert.
+- **Cat Flow Companion & `:catnap` Pomodoro**: Live typing cadence companion (`(^._.^)~` → `(=^･ω･^=)` → `(=`ω`=)✧`) and built-in `:catnap 25` focus countdown timer.
 - **Clipboard Integration**: Copy (`y`) and Paste (`p`) using system clipboard.
-- **Mouse Support**: Click to move cursor.
-- **Extensive Themes**: 12+ built-in themes (Dracula, Nord, Catppuccin, etc.) with external file support.
-- **Syntax Highlighting**: Auto-detection for Rust, C, C++, Java, JS/TS, and Python. Distinguishes between keywords, types, and control flow.
-- **Basic Auto-Completion**: Context-aware suggestions while typing.
-- **Configuration**: Customizable via `.config/config.toml`.
-- **Performance**: Built with `ratatui` and `crossterm` for high-performance TUI.
+- **Mouse Support**: Click and drag to select text, scroll wheel navigation.
+- **Extensive Themes**: 13 built-in themes (Dracula, Nord, Catppuccin, TokyoNight, Gruvbox, etc.) embedded in the binary with external override support.
+- **Syntax Highlighting**: Auto-detection for Rust, C, C++, Java, JS/TS, and Python.
+- **Buffer-Aware Auto-Completion**: Contextual suggestions from language keywords and active document identifiers.
+- **Configuration**: Customizable via `.config/config.toml` or `~/.config/meow/config.toml`.
+- **Performance**: Built with `ratatui`, `crossterm`, and `ropey` for high-performance TUI and large file manipulation.
 
 ## Tech Stack
 
-- **Language**: Rust
-- **Rendering**: [ratatui](https://github.com/ratatui/ratatui) - A Rust TUI library.
-- **Input/Terminal**: [crossterm](https://github.com/crossterm-rs/crossterm) - Cross-platform terminal manipulation.
-- **Configuration**: [serde](https://serde.rs/) & [toml](https://toml.io) - For parsing the config file.
-- **Data Structure**: [ropey](https://github.com/cessen/ropey) - A Utf8 text rope for fast editing.
+- **Language**: Rust (2024 Edition)
+- **Rendering**: [ratatui](https://github.com/ratatui/ratatui) - Fast terminal UI.
+- **Input/Terminal**: [crossterm](https://github.com/crossterm-rs/crossterm) - Terminal manipulation.
+- **Configuration**: [serde](https://serde.rs/) & [toml](https://toml.io) - Config parsing.
+- **Data Structure**: [ropey](https://github.com/cessen/ropey) - UTF-8 B-tree text rope for instant edits.
 
-## How to Run
+## How to Install & Run
 
-1. **Prerequisites**: Ensure you have Rust installed (`cargo`).
-2. **Build**:
-   ```bash
-   cargo build --release
-   ```
-3. **Install**:
-   
-   **Option A: Automatic Installation (Recommended)**
-   Run the installation script to build, install, and configure your PATH automatically:
-   ```bash
-   chmod +x install.sh
-   ./install.sh
-   ```
+### Option A: Homebrew (macOS & Linux)
+```bash
+brew install heisenberg-611/tap/meow
+```
 
-   **Option B: Manual Installation**
-   ```bash
-   cargo install --path .
-   ```
-   Add the binary path to your shell configuration (e.g., `.zshrc`, `.bashrc`):
-   ```bash
-   export PATH="$HOME/.cargo/bin:$PATH"
-   ```
+### Option B: Automatic Script Installer
+```bash
+chmod +x install.sh
+./install.sh
+```
 
-4. **Run**:
-   ```bash
-   meow filename.txt
-   ```
+### Option C: Cargo Install
+```bash
+cargo install --path .
+```
+
+### Run
+```bash
+meow filename.txt
+```
 
 ## Customization
 
@@ -73,9 +70,10 @@ The editor looks for a configuration file at `~/.config/meow/config.toml` (globa
 
 ```toml
 [editor]
+tab_size = 4
 line_numbers = true
 mouse_support = true
-theme = "dracula" # Set your preferred theme here
+theme = "dracula" # dracula, tokyonight, catppuccin_mocha, nord, onedark, gruvbox_dark, etc.
 
 [theme]
 background = "#1e1e1e"
@@ -88,24 +86,29 @@ selection_bg = "#3e4451"
 
 ### Normal Mode
 - `h`, `j`, `k`, `l` or **Arrow Keys**: Move cursor Left, Down, Up, Right.
-- `i`: Enter Insert Mode.
-- `v`: Enter Visual Mode.
+- `w` / `b` / `e`: Move forward by word / backward by word / to word end.
+- `0` / `^` / `$`: Line start / First non-whitespace / Line end.
+- `gg` / `G`: Top of document / Bottom of document.
+- `i` / `a` / `A`: Enter Insert Mode / Append after cursor / Append at line end.
+- `o` / `O`: Open new line below / above in Insert Mode.
+- `u` / `Ctrl+r`: Undo / Redo change.
+- `dd` / `yy`: Delete entire line / Yank (copy) entire line to clipboard.
+- `D` / `C`: Delete to line end / Change to line end.
 - `x`: Delete character under cursor.
+- `v`: Enter Visual Mode.
 - `p`: Paste from system clipboard.
-- `/`: Enter Search Mode.
-- `n` / `N`: Next / Previous search match.
+- `/`: Enter Search Mode (`n` for next match, `N` for previous).
 - `:`; Enter Command Mode.
-- Scrolling function
 
 ### Insert Mode
 - `Esc`: Return to Normal Mode.
 - **Arrow Keys**: Navigate while typing.
 - **Backspace**: Delete characters (merges lines if at start).
+- **Tab**: Indent or insert computed result if on a math comment (`//= 1024 * 768`).
 - **Auto-Completion**:
-    - Typing triggers suggestions.
+    - Typing triggers popup suggestions from syntax and document buffer.
     - `Up` / `Down`: Navigate suggestions.
     - `Tab` / `Enter`: Select suggestion.
-- Type normal characters to insert them.
 
 ### Visual Mode
 - Move cursor or **Arrow Keys** to select text.
@@ -116,7 +119,10 @@ selection_bg = "#3e4451"
 
 ### Command Mode
 - `:w` or `:w <filename>`: Save file.
-- `:q`: Quit (unsaved changes will be lost immediately in this version).
-- `:wq`: Save and Quit.
+- `:q`: Quit (blocks if unsaved changes exist).
+- `:q!`: Force quit without saving.
+- `:wq` / `:x`: Save and Quit.
+- `:catnap [mins]`: Start Pomodoro focus timer (e.g. `:catnap 25`).
+- `:catnap stop`: Cancel active focus timer.
 
-Open [DOCUMENTATION.md](DOCUMENTATION.md) for user docs, or [STUDY_GUIDE.md](STUDY_GUIDE.md) for a deep dive architectural manual.
+Open [DOCUMENTATION.md](DOCUMENTATION.md) for user docs, or [STUDY_GUIDE.md](STUDY_GUIDE.md) for an architectural deep dive.

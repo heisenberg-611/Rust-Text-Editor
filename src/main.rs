@@ -1,6 +1,7 @@
 mod config;
 mod document;
 mod editor;
+mod eval;
 mod row;
 mod syntax;
 mod terminal;

@@ -23,7 +23,7 @@ fn parse_hex_color(hex: &str) -> Color {
     Color::Rgb(r, g, b)
 }
 
-#[derive(Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Position {
     pub x: usize,
     pub y: usize,
@@ -54,6 +54,11 @@ pub struct Editor {
     #[allow(dead_code)]
     config: Config,
     command_buffer: String,
+    pending_key: Option<char>,
+    // Unique features
+    keystroke_timestamps: Vec<Instant>,
+    pomodoro_end: Option<Instant>,
+    pomodoro_duration_mins: u64,
     // Auto-completion
     completion_active: bool,
     completion_index: usize,
@@ -90,6 +95,10 @@ impl Editor {
             clipboard,
             config,
             command_buffer: String::new(),
+            pending_key: None,
+            keystroke_timestamps: Vec::new(),
+            pomodoro_end: None,
+            pomodoro_duration_mins: 25,
             completion_active: false,
             completion_index: 0,
             completion_list: Vec::new(),
@@ -248,11 +257,43 @@ impl Editor {
                             current_span_content.push(c);
                         }
 
+                        // Live Hex Color Swatch Badge detection (#RRGGBB)
+                        if c == '#' && i + 7 <= row.content.len() {
+                            let hex_sub = &row.content[i..i + 7];
+                            if hex_sub[1..].chars().all(|ch| ch.is_ascii_hexdigit()) {
+                                let before_ok = i == 0 || !row.content.as_bytes()[i - 1].is_ascii_alphanumeric();
+                                let after_ok = i + 7 == row.content.len() || !row.content.as_bytes()[i + 7].is_ascii_alphanumeric();
+                                if before_ok && after_ok {
+                                    if !current_span_content.is_empty() {
+                                        spans.push(Span::styled(current_span_content.clone(), current_style));
+                                        current_span_content.clear();
+                                    }
+                                    let swatch_color = parse_hex_color(hex_sub);
+                                    spans.push(Span::styled("■ ", Style::default().fg(swatch_color)));
+                                }
+                            }
+                        }
+
                         current_x += 1;
                     }
 
                     if !current_span_content.is_empty() {
                         spans.push(Span::styled(current_span_content, current_style));
+                    }
+
+                    // Inline Ghost Math & Expression Evaluator
+                    if let Some((_, val)) = crate::eval::find_math_trigger(&row.content) {
+                        let val_str = if val.fract() == 0.0 {
+                            format!("{}", val as i64)
+                        } else {
+                            format!("{:.4}", val).trim_end_matches('0').to_string()
+                        };
+                        spans.push(Span::styled(
+                            format!("  [= {}]", val_str),
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(ratatui::style::Modifier::ITALIC),
+                        ));
                     }
 
                     lines.push(Line::from(spans));
@@ -295,7 +336,7 @@ impl Editor {
                 .style(Style::default().bg(parse_hex_color(&self.config.theme.background)));
             f.render_widget(text_area, chunks[0]);
 
-            // Status Bar
+            // Status Bar & Cat Companion / Pomodoro
             let mode_str = match mode {
                 Mode::Normal => "NORMAL",
                 Mode::Insert => "INSERT",
@@ -303,11 +344,38 @@ impl Editor {
                 Mode::Visual => "VISUAL",
                 Mode::Search => "SEARCH",
             };
+
+            let now = Instant::now();
+            let cat_mood = if let Some(last) = self.keystroke_timestamps.last() {
+                if now.duration_since(*last) > Duration::from_secs(4) {
+                    "(^._.^)~"
+                } else if self.keystroke_timestamps.len() >= 15 {
+                    "(=`ω`=)✧"
+                } else {
+                    "(=^･ω･^=)"
+                }
+            } else {
+                "(^._.^)~"
+            };
+
+            let pomodoro_text = if let Some(end) = self.pomodoro_end {
+                if now < end {
+                    let remaining = end.duration_since(now).as_secs();
+                    format!("🐾 {:02}:{:02} | ", remaining / 60, remaining % 60)
+                } else {
+                    "🐾 Done! | ".to_string()
+                }
+            } else {
+                String::new()
+            };
+
             let status_text = format!(
-                " {} | {} | {} | Lines: {} | Bytes: {}",
+                " {} | {} | {} | {}{} | Lines: {} | Bytes: {}",
                 mode_str,
                 filename,
                 self.document.syntax.file_type,
+                pomodoro_text,
+                cat_mood,
                 doc_len,
                 self.document.size_bytes()
             );
@@ -391,6 +459,10 @@ impl Editor {
     fn process_keypress(&mut self) -> Result<(), io::Error> {
         if crossterm::event::poll(Duration::from_millis(100))? {
             let event = crossterm::event::read()?;
+            let now = Instant::now();
+            self.keystroke_timestamps.push(now);
+            self.keystroke_timestamps.retain(|t| now.duration_since(*t) <= Duration::from_secs(10));
+
             match event {
                 crossterm::event::Event::Key(key) => match self.mode {
                     Mode::Normal => self.process_normal_mode(key),
@@ -530,9 +602,141 @@ impl Editor {
     }
 
     fn process_normal_mode(&mut self, key: KeyEvent) {
+        // Handle Ctrl combinations
+        if key.modifiers.contains(crossterm::event::KeyModifiers::CONTROL) {
+            if let KeyCode::Char('r') = key.code {
+                if let Some(pos) = self.document.redo() {
+                    self.move_cursor_absolute(pos.x, pos.y);
+                    self.set_status_message("1 change redone".to_string());
+                } else {
+                    self.set_status_message("Already at newest change".to_string());
+                }
+                return;
+            }
+        }
+
+        // Handle multi-key pending state (e.g. gg, dd, yy)
+        if let Some(pending) = self.pending_key.take() {
+            match (pending, key.code) {
+                ('g', KeyCode::Char('g')) => {
+                    self.move_cursor_absolute(0, 0);
+                    return;
+                }
+                ('d', KeyCode::Char('d')) => {
+                    if let Some(deleted) = self.document.delete_line(self.cursor_position.y) {
+                        if let Some(cb) = &mut self.clipboard {
+                            let _ = cb.set_text(deleted);
+                        }
+                        self.set_status_message("1 line deleted".to_string());
+                        self.move_cursor_absolute(self.cursor_position.x, self.cursor_position.y);
+                    }
+                    return;
+                }
+                ('y', KeyCode::Char('y')) => {
+                    if let Some(row) = self.document.row(self.cursor_position.y) {
+                        let text = format!("{}\n", row.content);
+                        if let Some(cb) = &mut self.clipboard {
+                            let _ = cb.set_text(text);
+                        }
+                        self.set_status_message("1 line yanked".to_string());
+                    }
+                    return;
+                }
+                _ => {
+                    // Canceled pending key, proceed to handle current key
+                }
+            }
+        }
+
         match key.code {
-            KeyCode::Char('q') => self.should_quit = true, // Quick quit for debugging
             KeyCode::Char('i') => self.mode = Mode::Insert,
+            KeyCode::Char('a') => {
+                if let Some(row) = self.document.row(self.cursor_position.y) {
+                    if self.cursor_position.x < row.len() {
+                        self.move_cursor(1, 0);
+                    }
+                }
+                self.mode = Mode::Insert;
+            }
+            KeyCode::Char('A') => {
+                if let Some(row) = self.document.row(self.cursor_position.y) {
+                    self.move_cursor_absolute(row.len(), self.cursor_position.y);
+                }
+                self.mode = Mode::Insert;
+            }
+            KeyCode::Char('o') => {
+                if let Some(row) = self.document.row(self.cursor_position.y) {
+                    let end_pos = Position {
+                        x: row.len(),
+                        y: self.cursor_position.y,
+                    };
+                    self.document.insert_newline(&end_pos);
+                    self.move_cursor_absolute(0, self.cursor_position.y + 1);
+                } else {
+                    let pos = Position { x: 0, y: 0 };
+                    self.document.insert_newline(&pos);
+                    self.move_cursor_absolute(0, 0);
+                }
+                self.mode = Mode::Insert;
+            }
+            KeyCode::Char('O') => {
+                let start_pos = Position {
+                    x: 0,
+                    y: self.cursor_position.y,
+                };
+                self.document.insert_newline(&start_pos);
+                self.move_cursor_absolute(0, self.cursor_position.y);
+                self.mode = Mode::Insert;
+            }
+            KeyCode::Char('u') => {
+                if let Some(pos) = self.document.undo() {
+                    self.move_cursor_absolute(pos.x, pos.y);
+                    self.set_status_message("1 change undone".to_string());
+                } else {
+                    self.set_status_message("Already at oldest change".to_string());
+                }
+            }
+            KeyCode::Char('g') => {
+                self.pending_key = Some('g');
+            }
+            KeyCode::Char('d') => {
+                self.pending_key = Some('d');
+            }
+            KeyCode::Char('y') => {
+                self.pending_key = Some('y');
+            }
+            KeyCode::Char('D') => {
+                if let Some(row) = self.document.row(self.cursor_position.y) {
+                    let start_pos = self.cursor_position;
+                    let end_pos = Position {
+                        x: row.len(),
+                        y: self.cursor_position.y,
+                    };
+                    self.document.delete_range(&start_pos, &end_pos);
+                    self.set_status_message("Deleted to end of line".to_string());
+                }
+            }
+            KeyCode::Char('C') => {
+                if let Some(row) = self.document.row(self.cursor_position.y) {
+                    let start_pos = self.cursor_position;
+                    let end_pos = Position {
+                        x: row.len(),
+                        y: self.cursor_position.y,
+                    };
+                    self.document.delete_range(&start_pos, &end_pos);
+                    self.mode = Mode::Insert;
+                }
+            }
+            KeyCode::Char('G') => {
+                let last_line = self.document.len().saturating_sub(1);
+                self.move_cursor_absolute(0, last_line);
+            }
+            KeyCode::Char('0') => self.move_cursor_absolute(0, self.cursor_position.y),
+            KeyCode::Char('^') => self.move_to_first_non_whitespace(),
+            KeyCode::Char('$') => self.move_to_line_end(),
+            KeyCode::Char('w') => self.move_word_forward(),
+            KeyCode::Char('b') => self.move_word_backward(),
+            KeyCode::Char('e') => self.move_word_end(),
             KeyCode::Char(':') => {
                 self.mode = Mode::Command;
                 self.command_buffer.clear();
@@ -625,10 +829,30 @@ impl Editor {
                 if self.completion_active {
                     self.insert_completion();
                 } else {
-                    let tab_size = self.config.editor.tab_size;
-                    for _ in 0..tab_size {
-                        self.document.insert(&self.cursor_position, ' ');
-                        self.move_cursor(1, 0);
+                    let mut math_inserted = false;
+                    if let Some(row) = self.document.row(self.cursor_position.y) {
+                        if self.cursor_position.x >= row.len() {
+                            if let Some((_, val)) = crate::eval::find_math_trigger(&row.content) {
+                                let val_str = if val.fract() == 0.0 {
+                                    format!(" = {}", val as i64)
+                                } else {
+                                    format!(" = {:.4}", val).trim_end_matches('0').to_string()
+                                };
+                                for c in val_str.chars() {
+                                    self.document.insert(&self.cursor_position, c);
+                                    self.move_cursor(1, 0);
+                                }
+                                math_inserted = true;
+                            }
+                        }
+                    }
+
+                    if !math_inserted {
+                        let tab_size = self.config.editor.tab_size;
+                        for _ in 0..tab_size {
+                            self.document.insert(&self.cursor_position, ' ');
+                            self.move_cursor(1, 0);
+                        }
                     }
                 }
             }
@@ -749,15 +973,57 @@ impl Editor {
     fn execute_command(&mut self) {
         let cmd = self.command_buffer.trim();
         if cmd == "q" {
+            if self.document.dirty {
+                self.set_status_message("No write since last change (use :q! to override)".to_string());
+            } else {
+                self.should_quit = true;
+            }
+        } else if cmd == "q!" {
             self.should_quit = true;
         } else if cmd == "w" {
-            if let Err(e) = self.document.save() {
+            if self.document.file_name.is_none() {
+                self.set_status_message("No file name (use :w <filename>)".to_string());
+            } else if let Err(e) = self.document.save() {
                 self.set_status_message(format!("Error: {}", e));
             } else {
-                self.set_status_message(format!("Written {} bytes", self.document.size_bytes()));
+                let fname = self.document.file_name.as_deref().unwrap_or("");
+                self.set_status_message(format!("\"{}\" written ({} bytes)", fname, self.document.size_bytes()));
             }
-        } else if cmd == "wq" {
-            let _ = self.document.save();
+        } else if cmd.starts_with("w ") {
+            let target = cmd[2..].trim();
+            if target.is_empty() {
+                self.set_status_message("No file name provided".to_string());
+            } else if let Err(e) = self.document.save_as(target) {
+                self.set_status_message(format!("Error: {}", e));
+            } else {
+                self.set_status_message(format!("\"{}\" written ({} bytes)", target, self.document.size_bytes()));
+            }
+        } else if cmd == "catnap" || cmd.starts_with("catnap ") {
+            let arg = cmd.strip_prefix("catnap").unwrap().trim();
+            if arg == "stop" {
+                self.pomodoro_end = None;
+                self.set_status_message("🐾 Catnap timer stopped.".to_string());
+            } else {
+                let mins: u64 = if arg.is_empty() { 25 } else { arg.parse().unwrap_or(25) };
+                self.pomodoro_end = Some(Instant::now() + Duration::from_secs(mins * 60));
+                self.pomodoro_duration_mins = mins;
+                self.set_status_message(format!("🐾 Catnap timer set for {} minutes! Happy coding!", mins));
+            }
+        } else if cmd == "wq" || cmd == "wq!" {
+            if self.document.file_name.is_none() {
+                self.set_status_message("No file name (use :w <filename>)".to_string());
+            } else if let Err(e) = self.document.save() {
+                self.set_status_message(format!("Error: {}", e));
+            } else {
+                self.should_quit = true;
+            }
+        } else if cmd == "x" {
+            if self.document.dirty {
+                if let Err(e) = self.document.save() {
+                    self.set_status_message(format!("Error: {}", e));
+                    return;
+                }
+            }
             self.should_quit = true;
         } else {
             self.set_status_message(format!("Not an editor command: {}", cmd));
@@ -829,6 +1095,174 @@ impl Editor {
         }
     }
 
+    fn move_word_forward(&mut self) {
+        let doc_len = self.document.len();
+        if doc_len == 0 {
+            return;
+        }
+
+        let mut y = self.cursor_position.y;
+        let mut x = self.cursor_position.x;
+
+        while y < doc_len {
+            if let Some(row) = self.document.row(y) {
+                let chars: Vec<char> = row.content.chars().collect();
+                let row_len = chars.len();
+
+                if x < row_len {
+                    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+                    let initial_type = is_word_char(chars[x]);
+
+                    // Step 1: Skip current token cluster
+                    while x < row_len && is_word_char(chars[x]) == initial_type && !chars[x].is_whitespace() {
+                        x += 1;
+                    }
+
+                    // Step 2: Skip whitespace
+                    while x < row_len && chars[x].is_whitespace() {
+                        x += 1;
+                    }
+
+                    if x < row_len {
+                        self.move_cursor_absolute(x, y);
+                        return;
+                    }
+                }
+            }
+            // Move to start of next line
+            y += 1;
+            x = 0;
+            if y < doc_len {
+                if let Some(next_row) = self.document.row(y) {
+                    let next_chars: Vec<char> = next_row.content.chars().collect();
+                    while x < next_chars.len() && next_chars[x].is_whitespace() {
+                        x += 1;
+                    }
+                    self.move_cursor_absolute(x, y);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn move_word_backward(&mut self) {
+        if self.document.len() == 0 {
+            return;
+        }
+
+        let mut y = self.cursor_position.y;
+        let mut x = self.cursor_position.x;
+
+        loop {
+            if let Some(row) = self.document.row(y) {
+                let chars: Vec<char> = row.content.chars().collect();
+                if x > 0 {
+                    x -= 1;
+                    // Skip whitespace backwards
+                    while x > 0 && chars[x].is_whitespace() {
+                        x -= 1;
+                    }
+
+                    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+                    let target_type = is_word_char(chars[x]);
+
+                    // Skip word chars backwards to beginning of word
+                    while x > 0 && is_word_char(chars[x - 1]) == target_type && !chars[x - 1].is_whitespace() {
+                        x -= 1;
+                    }
+
+                    self.move_cursor_absolute(x, y);
+                    return;
+                }
+            }
+
+            if y > 0 {
+                y -= 1;
+                if let Some(prev_row) = self.document.row(y) {
+                    x = prev_row.len();
+                }
+            } else {
+                self.move_cursor_absolute(0, 0);
+                return;
+            }
+        }
+    }
+
+    fn move_word_end(&mut self) {
+        let doc_len = self.document.len();
+        if doc_len == 0 {
+            return;
+        }
+
+        let mut y = self.cursor_position.y;
+        let mut x = self.cursor_position.x;
+
+        while y < doc_len {
+            if let Some(row) = self.document.row(y) {
+                let chars: Vec<char> = row.content.chars().collect();
+                let row_len = chars.len();
+
+                if x + 1 < row_len {
+                    x += 1;
+                    while x < row_len && chars[x].is_whitespace() {
+                        x += 1;
+                    }
+
+                    if x < row_len {
+                        let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+                        let target_type = is_word_char(chars[x]);
+                        while x + 1 < row_len && is_word_char(chars[x + 1]) == target_type && !chars[x + 1].is_whitespace() {
+                            x += 1;
+                        }
+                        self.move_cursor_absolute(x, y);
+                        return;
+                    }
+                }
+            }
+
+            y += 1;
+            x = 0;
+            if y < doc_len {
+                if let Some(next_row) = self.document.row(y) {
+                    let next_chars: Vec<char> = next_row.content.chars().collect();
+                    while x < next_chars.len() && next_chars[x].is_whitespace() {
+                        x += 1;
+                    }
+                    let is_word_char = |c: char| c.is_alphanumeric() || c == '_';
+                    if x < next_chars.len() {
+                        let target_type = is_word_char(next_chars[x]);
+                        while x + 1 < next_chars.len() && is_word_char(next_chars[x + 1]) == target_type && !next_chars[x + 1].is_whitespace() {
+                            x += 1;
+                        }
+                    }
+                    self.move_cursor_absolute(x, y);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn move_to_first_non_whitespace(&mut self) {
+        if let Some(row) = self.document.row(self.cursor_position.y) {
+            let mut x = 0;
+            for (i, c) in row.content.chars().enumerate() {
+                if !c.is_whitespace() {
+                    x = i;
+                    break;
+                }
+            }
+            self.move_cursor_absolute(x, self.cursor_position.y);
+        }
+    }
+
+    fn move_to_line_end(&mut self) {
+        if let Some(row) = self.document.row(self.cursor_position.y) {
+            let len = row.len();
+            let x = if len > 0 { len.saturating_sub(1) } else { 0 };
+            self.move_cursor_absolute(x, self.cursor_position.y);
+        }
+    }
+
     fn update_completion(&mut self) {
         if let Some(row) = self.document.row(self.cursor_position.y) {
             let col = self.cursor_position.x;
@@ -848,7 +1282,7 @@ impl Editor {
             }
 
             let word: String = chars[start..col].iter().collect();
-            if word.len() < 1 {
+            if word.is_empty() {
                 self.completion_active = false;
                 return;
             }
@@ -856,16 +1290,33 @@ impl Editor {
             let mut options = Vec::new();
             let syntax = &self.document.syntax;
 
-            let mut candidates: Vec<&str> = Vec::new();
-            candidates.extend_from_slice(syntax.keywords);
-            candidates.extend_from_slice(syntax.types);
-            candidates.extend_from_slice(syntax.control_flow);
-
-            for cand in candidates {
+            // 1. Language syntax keywords, types, control flow
+            for &cand in syntax
+                .keywords
+                .iter()
+                .chain(syntax.types.iter())
+                .chain(syntax.control_flow.iter())
+            {
                 if cand.starts_with(&word) && cand != &word {
                     options.push(cand.to_string());
                 }
             }
+
+            // 2. Buffer words from open document
+            let doc_len = self.document.len();
+            for y in 0..doc_len {
+                if let Some(doc_row) = self.document.row(y) {
+                    for token in doc_row
+                        .content
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    {
+                        if token.len() >= 2 && token.starts_with(&word) && token != &word {
+                            options.push(token.to_string());
+                        }
+                    }
+                }
+            }
+
             options.sort();
             options.dedup();
             options.truncate(10);

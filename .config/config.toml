@@ -2,7 +2,7 @@
 tab_size = 4
 line_numbers = true
 mouse_support = true
-theme = "onedark"    # See available themes at the themes folder
+theme = "catppuccin_latte"    # See available themes at the themes folder
 
 [theme]
 # (Optional) Overrides for specific colors if "theme" is set to "default" or left empty.

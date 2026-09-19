@@ -3,27 +3,56 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn get_builtin_theme(name: &str) -> Option<&'static str> {
+    match name {
+        "ayu_mirage" => Some(include_str!("../.config/themes/ayu_mirage.toml")),
+        "catppuccin_latte" => Some(include_str!("../.config/themes/catppuccin_latte.toml")),
+        "catppuccin_mocha" => Some(include_str!("../.config/themes/catppuccin_mocha.toml")),
+        "dracula" => Some(include_str!("../.config/themes/dracula.toml")),
+        "github_dark" => Some(include_str!("../.config/themes/github_dark.toml")),
+        "gruvbox_dark" => Some(include_str!("../.config/themes/gruvbox_dark.toml")),
+        "gruvbox_light" => Some(include_str!("../.config/themes/gruvbox_light.toml")),
+        "monokai" => Some(include_str!("../.config/themes/monokai.toml")),
+        "nord" => Some(include_str!("../.config/themes/nord.toml")),
+        "onedark" => Some(include_str!("../.config/themes/onedark.toml")),
+        "solarized_dark" => Some(include_str!("../.config/themes/solarized_dark.toml")),
+        "solarized_light" => Some(include_str!("../.config/themes/solarized_light.toml")),
+        "tokyonight" => Some(include_str!("../.config/themes/tokyonight.toml")),
+        _ => None,
+    }
+}
+
 pub fn load_theme(name: &str) -> ThemeConfig {
     if name == "default" {
         return ThemeConfig::default();
     }
 
-    let mut theme_path = PathBuf::from(format!(".config/themes/{}.toml", name));
-
+    // 1. Try global user path ~/.config/meow/themes/<name>.toml
     if let Ok(home) = env::var("HOME") {
         let global_path = Path::new(&home).join(format!(".config/meow/themes/{}.toml", name));
         if global_path.exists() {
-            theme_path = global_path;
+            if let Ok(content) = fs::read_to_string(&global_path) {
+                if let Ok(theme) = toml::from_str::<ThemeConfig>(&content) {
+                    return theme;
+                }
+            }
         }
     }
 
-    let path = Path::new(&theme_path);
-
-    if path.exists() {
-        if let Ok(content) = fs::read_to_string(path) {
+    // 2. Try local path .config/themes/<name>.toml
+    let local_path = PathBuf::from(format!(".config/themes/{}.toml", name));
+    if local_path.exists() {
+        if let Ok(content) = fs::read_to_string(&local_path) {
             if let Ok(theme) = toml::from_str::<ThemeConfig>(&content) {
                 return theme;
             }
+        }
+    }
+
+    // 3. Fallback to embedded built-in themes
+    if let Some(content) = get_builtin_theme(name) {
+        if let Ok(theme) = toml::from_str::<ThemeConfig>(content) {
+            return theme;
         }
     }
 
