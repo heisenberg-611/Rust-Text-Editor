@@ -6,7 +6,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, Paragraph},
+    widgets::{Block, Borders, List, ListItem, Paragraph, Wrap},
 };
 use std::io;
 use std::time::{Duration, Instant};
@@ -56,6 +56,7 @@ pub struct Editor {
     command_buffer: String,
     pending_key: Option<char>,
     // Unique features
+    start_time: Instant,
     keystroke_timestamps: Vec<Instant>,
     pomodoro_end: Option<Instant>,
     pomodoro_duration_mins: u64,
@@ -96,6 +97,7 @@ impl Editor {
             config,
             command_buffer: String::new(),
             pending_key: None,
+            start_time: Instant::now(),
             keystroke_timestamps: Vec::new(),
             pomodoro_end: None,
             pomodoro_duration_mins: 25,
@@ -180,12 +182,14 @@ impl Editor {
                     let mut current_span_content = String::new();
 
                     for (i, c) in row.content.chars().enumerate() {
-                        if current_x < offset_x {
-                            current_x += 1;
-                            continue;
-                        }
-                        if current_x >= offset_x + text_width {
-                            break;
+                        if !self.config.editor.wrap {
+                            if current_x < offset_x {
+                                current_x += 1;
+                                continue;
+                            }
+                            if current_x >= offset_x + text_width {
+                                break;
+                            }
                         }
 
                         let highlight = row
@@ -319,6 +323,26 @@ impl Editor {
             }
         }
 
+        let now = Instant::now();
+        let (wpm, cat_face) = self.get_typing_stats();
+
+        let speed_text = if wpm > 0 {
+            format!("⚡ {} WPM | ", wpm)
+        } else {
+            "🐾 0 WPM | ".to_string()
+        };
+
+        let pomodoro_text = if let Some(end) = self.pomodoro_end {
+            if now < end {
+                let remaining = end.duration_since(now).as_secs();
+                format!("⏰ {:02}:{:02} | ", remaining / 60, remaining % 60)
+            } else {
+                "⏰ Finished! | ".to_string()
+            }
+        } else {
+            String::new()
+        };
+
         self.terminal.backend.draw(|f| {
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
@@ -332,8 +356,11 @@ impl Editor {
                 )
                 .split(f.area());
 
-            let text_area = Paragraph::new(lines)
+            let mut text_area = Paragraph::new(lines)
                 .style(Style::default().bg(parse_hex_color(&self.config.theme.background)));
+            if self.config.editor.wrap {
+                text_area = text_area.wrap(Wrap { trim: false });
+            }
             f.render_widget(text_area, chunks[0]);
 
             // Status Bar & Cat Companion / Pomodoro
@@ -345,37 +372,14 @@ impl Editor {
                 Mode::Search => "SEARCH",
             };
 
-            let now = Instant::now();
-            let cat_mood = if let Some(last) = self.keystroke_timestamps.last() {
-                if now.duration_since(*last) > Duration::from_secs(4) {
-                    "(^._.^)~"
-                } else if self.keystroke_timestamps.len() >= 15 {
-                    "(=`ω`=)✧"
-                } else {
-                    "(=^･ω･^=)"
-                }
-            } else {
-                "(^._.^)~"
-            };
-
-            let pomodoro_text = if let Some(end) = self.pomodoro_end {
-                if now < end {
-                    let remaining = end.duration_since(now).as_secs();
-                    format!("🐾 {:02}:{:02} | ", remaining / 60, remaining % 60)
-                } else {
-                    "🐾 Done! | ".to_string()
-                }
-            } else {
-                String::new()
-            };
-
             let status_text = format!(
-                " {} | {} | {} | {}{} | Lines: {} | Bytes: {}",
+                " {} | {} | {} | {}{}{} | Lines: {} | Bytes: {}",
                 mode_str,
                 filename,
                 self.document.syntax.file_type,
                 pomodoro_text,
-                cat_mood,
+                speed_text,
+                cat_face,
                 doc_len,
                 self.document.size_bytes()
             );
@@ -457,11 +461,11 @@ impl Editor {
     }
 
     fn process_keypress(&mut self) -> Result<(), io::Error> {
-        if crossterm::event::poll(Duration::from_millis(100))? {
+        if crossterm::event::poll(Duration::from_millis(60))? {
             let event = crossterm::event::read()?;
             let now = Instant::now();
             self.keystroke_timestamps.push(now);
-            self.keystroke_timestamps.retain(|t| now.duration_since(*t) <= Duration::from_secs(10));
+            self.keystroke_timestamps.retain(|t| now.duration_since(*t) <= Duration::from_secs(6));
 
             match event {
                 crossterm::event::Event::Key(key) => match self.mode {
@@ -1009,6 +1013,19 @@ impl Editor {
                 self.pomodoro_duration_mins = mins;
                 self.set_status_message(format!("🐾 Catnap timer set for {} minutes! Happy coding!", mins));
             }
+        } else if cmd == "wrap" {
+            self.config.editor.wrap = !self.config.editor.wrap;
+            self.set_status_message(if self.config.editor.wrap {
+                "Text wrap enabled".to_string()
+            } else {
+                "Text wrap disabled".to_string()
+            });
+        } else if cmd == "set wrap" || cmd == "wrap on" {
+            self.config.editor.wrap = true;
+            self.set_status_message("Text wrap enabled".to_string());
+        } else if cmd == "set nowrap" || cmd == "nowrap" || cmd == "wrap off" {
+            self.config.editor.wrap = false;
+            self.set_status_message("Text wrap disabled".to_string());
         } else if cmd == "wq" || cmd == "wq!" {
             if self.document.file_name.is_none() {
                 self.set_status_message("No file name (use :w <filename>)".to_string());
@@ -1357,6 +1374,79 @@ impl Editor {
             }
         }
         self.completion_active = false;
+    }
+
+    fn get_typing_stats(&self) -> (usize, &'static str) {
+        let now = Instant::now();
+        let elapsed_ms = self.start_time.elapsed().as_millis();
+
+        // Calculate WPM from keystrokes in the last 6 seconds
+        let recent: Vec<&Instant> = self
+            .keystroke_timestamps
+            .iter()
+            .filter(|t| now.duration_since(**t) <= Duration::from_secs(6))
+            .collect();
+
+        let wpm = if recent.len() >= 2 {
+            let count = recent.len();
+            let oldest = **recent.first().unwrap();
+            let span_secs = now.duration_since(oldest).as_secs_f64().max(0.5);
+            ((count as f64 / 5.0) / (span_secs / 60.0)).round() as usize
+        } else {
+            0
+        };
+
+        // Time since last keystroke
+        let idle_secs = if let Some(last) = self.keystroke_timestamps.last() {
+            now.duration_since(*last).as_secs_f64()
+        } else {
+            999.0
+        };
+
+        let anim_frame = (elapsed_ms / 350) as usize;
+
+        let face = if idle_secs > 3.0 {
+            // Sleeping / Resting animation (4 frames)
+            let sleep_frames = [
+                "(^._.^)~ zZ",
+                "( -.- )~ zZ",
+                "( -.- )  zZ",
+                "(^._.^)~   ",
+            ];
+            sleep_frames[anim_frame % sleep_frames.len()]
+        } else if wpm > 75 {
+            // Hyper Speed / Super Nyan Mode (fast 120ms cycle)
+            let hyper_frame = (elapsed_ms / 120) as usize;
+            let god_frames = [
+                "🚀 (=✧Д✧=)b 🔥",
+                "⚡ (=\\`Д´=)ﾉ 🔥",
+                "✨ (ﾉ>ω<)ﾉ ⚡",
+                "🔥 (=✧ω✧=)ᕗ 💥",
+            ];
+            god_frames[hyper_frame % god_frames.len()]
+        } else if wpm > 40 {
+            // High speed / Purring flow mode (180ms cycle)
+            let fast_frame = (elapsed_ms / 180) as usize;
+            let flow_frames = [
+                "(=`ω`=)੭ ⚡",
+                "(=^･ω･^=)੭ ⚡",
+                "(=✧ω✧=) ⚡",
+                "(ﾉ=^･ω･^=)ﾉ ⚡",
+            ];
+            flow_frames[fast_frame % flow_frames.len()]
+        } else {
+            // Active typing animation (250ms cycle)
+            let type_frame = (elapsed_ms / 250) as usize;
+            let active_frames = [
+                "(=^･ω･^=)੭",
+                "(=^･ω･^=)",
+                "(=^･ｪ･^=)੭",
+                "(=^･ω･^=)✧",
+            ];
+            active_frames[type_frame % active_frames.len()]
+        };
+
+        (wpm, face)
     }
 }
 

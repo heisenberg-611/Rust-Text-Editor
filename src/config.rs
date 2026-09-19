@@ -21,6 +21,8 @@ pub struct EditorConfig {
     pub mouse_support: bool,
     #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_wrap")]
+    pub wrap: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -69,6 +71,7 @@ impl Default for EditorConfig {
             line_numbers: true,
             mouse_support: true,
             theme: "default".into(),
+            wrap: false,
         }
     }
 }
@@ -103,6 +106,9 @@ fn default_mouse_support() -> bool {
 }
 fn default_theme() -> String {
     "default".to_string()
+}
+fn default_wrap() -> bool {
+    false
 }
 fn default_background() -> String {
     "#1e1e1e".to_string()

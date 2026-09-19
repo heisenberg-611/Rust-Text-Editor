@@ -3,6 +3,7 @@ tab_size = 4
 line_numbers = true
 mouse_support = true
 theme = "catppuccin_latte"    # See available themes at the themes folder
+wrap = false                  # Set true to enable soft line wrapping by default
 
 [theme]
 # (Optional) Overrides for specific colors if "theme" is set to "default" or left empty.

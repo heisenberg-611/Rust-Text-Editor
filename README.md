@@ -122,6 +122,8 @@ selection_bg = "#3e4451"
 - `:q`: Quit (blocks if unsaved changes exist).
 - `:q!`: Force quit without saving.
 - `:wq` / `:x`: Save and Quit.
+- `:wrap` / `:set wrap` / `:wrap on`: Enable soft text wrapping.
+- `:nowrap` / `:set nowrap` / `:wrap off`: Disable text wrapping.
 - `:catnap [mins]`: Start Pomodoro focus timer (e.g. `:catnap 25`).
 - `:catnap stop`: Cancel active focus timer.
 
