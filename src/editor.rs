@@ -115,11 +115,10 @@ pub struct Editor {
     pending_key: Option<char>,
     show_help: bool,
     needs_redraw: bool,
-    last_cat_frame_key: usize,
+    last_displayed_stats: (usize, &'static str),
     last_timer_secs: Option<u64>,
     visible_maps: Vec<VisualLineMap>,
     // Unique features
-    start_time: Instant,
     keystroke_timestamps: Vec<Instant>,
     pomodoro_end: Option<Instant>,
     pomodoro_duration_mins: u64,
@@ -175,10 +174,9 @@ impl Editor {
             pending_key: None,
             show_help: false,
             needs_redraw: true,
-            last_cat_frame_key: usize::MAX,
+            last_displayed_stats: (0, "(=-.-=)"),
             last_timer_secs: None,
             visible_maps: Vec::new(),
-            start_time: Instant::now(),
             keystroke_timestamps: Vec::new(),
             pomodoro_end: None,
             pomodoro_duration_mins: 25,
@@ -653,8 +651,8 @@ impl Editor {
         self.visible_maps = new_maps;
 
         let now = Instant::now();
-        let (wpm, cat_face, frame_key) = self.get_typing_stats();
-        self.last_cat_frame_key = frame_key;
+        let (wpm, cat_face) = self.get_typing_stats();
+        self.last_displayed_stats = (wpm, cat_face);
 
         let speed_text = format!("{} WPM | ", wpm);
         let pomodoro_text = if let Some(end) = self.pomodoro_end {
@@ -839,10 +837,10 @@ impl Editor {
             .map(|t| now.duration_since(*t).as_secs_f64())
             .unwrap_or(999.0);
         let timer_active = self.pomodoro_end.is_some();
-        let poll_ms = if timer_active || idle_secs <= 3.5 {
-            120
+        let poll_ms = if timer_active || idle_secs <= 10.5 {
+            250
         } else {
-            400
+            1000
         };
 
         if crossterm::event::poll(Duration::from_millis(poll_ms))? {
@@ -865,15 +863,12 @@ impl Editor {
                         Mode::Insert => {
                             if matches!(
                                 key.code,
-                                KeyCode::Char(_)
-                                    | KeyCode::Enter
-                                    | KeyCode::Backspace
-                                    | KeyCode::Tab
+                                KeyCode::Char(_) | KeyCode::Enter | KeyCode::Tab
                             ) {
                                 let ts = Instant::now();
                                 self.keystroke_timestamps.push(ts);
                                 self.keystroke_timestamps
-                                    .retain(|t| ts.duration_since(*t) <= Duration::from_secs(6));
+                                    .retain(|t| ts.duration_since(*t) <= Duration::from_secs(10));
                             }
                             self.process_insert_mode(key);
                         }
@@ -896,8 +891,8 @@ impl Editor {
                 _ => {}
             }
         } else {
-            // Only redraw on idle tick if timer or cat animation frame changed
-            let (_, _, frame_key) = self.get_typing_stats();
+            // Only redraw on idle tick if WPM, cat state, or countdown timer changed
+            let stats = self.get_typing_stats();
             let timer_changed = match self.pomodoro_end {
                 Some(end) => {
                     let rem = if Instant::now() < end {
@@ -909,7 +904,7 @@ impl Editor {
                 }
                 None => false,
             };
-            if frame_key != self.last_cat_frame_key || timer_changed {
+            if stats != self.last_displayed_stats || timer_changed {
                 self.needs_redraw = true;
             }
         }
@@ -2346,74 +2341,43 @@ impl Editor {
         self.completion_active = false;
     }
 
-    fn get_typing_stats(&self) -> (usize, &'static str, usize) {
-        let now = Instant::now();
-        let elapsed_ms = self.start_time.elapsed().as_millis();
-
-        let recent: Vec<&Instant> = self
-            .keystroke_timestamps
-            .iter()
-            .filter(|t| now.duration_since(**t) <= Duration::from_secs(6))
-            .collect();
-
-        let wpm = if recent.len() >= 2 {
-            let count = recent.len();
-            let oldest = **recent.first().unwrap();
-            let span_secs = now.duration_since(oldest).as_secs_f64().max(0.5);
-            ((count as f64 / 5.0) / (span_secs / 60.0)).round() as usize
-        } else {
-            0
-        };
-
-        let idle_secs = if let Some(last) = self.keystroke_timestamps.last() {
-            now.duration_since(*last).as_secs_f64()
-        } else {
-            999.0
-        };
-
-        let anim_frame = (elapsed_ms / 350) as usize;
-
-        if idle_secs > 3.0 {
-            let sleep_frames = [
-                "(^._.^)~ zZ",
-                "( -.- )~ zZ",
-                "( -.- )  zZ",
-                "(^._.^)~   ",
-            ];
-            let idx = anim_frame % sleep_frames.len();
-            (wpm, sleep_frames[idx], idx)
-        } else if wpm > 75 {
-            let hyper_frame = (elapsed_ms / 120) as usize;
-            let god_frames = [
-                "🚀 (=✧Д✧=)b 🔥",
-                "⚡ (=`Д´=)ﾉ 🔥",
-                "✨ (ﾉ>ω<)ﾉ ⚡",
-                "🔥 (=✧ω✧=)ᕗ 💥",
-            ];
-            let idx = hyper_frame % god_frames.len();
-            (wpm, god_frames[idx], 100 + idx)
-        } else if wpm > 40 {
-            let fast_frame = (elapsed_ms / 180) as usize;
-            let flow_frames = [
-                "(=`ω`=)੭ ⚡",
-                "(=^･ω･^=)੭ ⚡",
-                "(=✧ω✧=) ⚡",
-                "(ﾉ=^･ω･^=)ﾉ ⚡",
-            ];
-            let idx = fast_frame % flow_frames.len();
-            (wpm, flow_frames[idx], 200 + idx)
-        } else {
-            let type_frame = (elapsed_ms / 250) as usize;
-            let active_frames = [
-                "(=^･ω･^=)੭",
-                "(=^･ω･^=)",
-                "(=^･ｪ･^=)੭",
-                "(=^･ω･^=)✧",
-            ];
-            let idx = type_frame % active_frames.len();
-            (wpm, active_frames[idx], 300 + idx)
-        }
+    fn get_typing_stats(&self) -> (usize, &'static str) {
+        compute_typing_stats(&self.keystroke_timestamps, Instant::now())
     }
+}
+
+fn compute_typing_stats(timestamps: &[Instant], now: Instant) -> (usize, &'static str) {
+    const WINDOW: Duration = Duration::from_secs(10);
+
+    let recent: Vec<Instant> = timestamps
+        .iter()
+        .copied()
+        .filter(|t| now.saturating_duration_since(*t) <= WINDOW)
+        .collect();
+
+    let idle_secs = recent
+        .last()
+        .map(|last| now.saturating_duration_since(*last).as_secs_f64())
+        .unwrap_or(999.0);
+
+    let wpm = if recent.len() >= 2 && idle_secs < 10.0 {
+        let oldest = recent[0];
+        // Floor denominator at 2.0s to prevent artificial WPM spikes on the first 2-3 keystrokes
+        let span_secs = now.saturating_duration_since(oldest).as_secs_f64().max(2.0);
+        ((recent.len() as f64 / 5.0) / (span_secs / 60.0)).round() as usize
+    } else {
+        0
+    };
+
+    let face = if idle_secs > 4.0 {
+        "(=-.-=)"
+    } else if wpm > 55 {
+        "(=^w^=)"
+    } else {
+        "(=^.^=)"
+    };
+
+    (wpm, face)
 }
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -2493,5 +2457,36 @@ mod tests {
             Some(("a/b".into(), "c/d".into(), false, false))
         );
         assert_eq!(parse_substitute_command("set wrap"), None);
+    }
+
+    #[test]
+    fn test_typing_stats_smooth_and_ascii_fixed_width() {
+        let base = Instant::now();
+
+        // Empty history -> resting ASCII cat, 0 WPM
+        assert_eq!(compute_typing_stats(&[], base), (0, "(=-.-=)"));
+
+        // 2 rapid keystrokes should NOT spike to 48+ WPM (floored at 2s -> 12 WPM)
+        let burst2 = vec![base, base + Duration::from_millis(50)];
+        let (wpm2, face2) = compute_typing_stats(&burst2, base + Duration::from_millis(60));
+        assert_eq!(wpm2, 12);
+        assert_eq!(face2, "(=^.^=)");
+        assert!(face2.is_ascii());
+
+        // Sustained 60 WPM (25 chars over 5s = 5 chars/sec)
+        let sustained: Vec<Instant> = (0..25)
+            .map(|i| base + Duration::from_millis(i * 200))
+            .collect();
+        let (wpm_sustained, face_sustained) =
+            compute_typing_stats(&sustained, base + Duration::from_secs(5));
+        assert_eq!(wpm_sustained, 60);
+        assert_eq!(face_sustained, "(=^w^=)");
+        assert!(face_sustained.is_ascii());
+
+        // Idle > 4s -> resting face, fixed 7-char ASCII width
+        let (_, face_idle) = compute_typing_stats(&sustained, base + Duration::from_secs(10));
+        assert_eq!(face_idle, "(=-.-=)");
+        assert_eq!(face2.len(), face_sustained.len());
+        assert_eq!(face2.len(), face_idle.len());
     }
 }
