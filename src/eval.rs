@@ -1,5 +1,5 @@
-/// Lightweight recursive-descent math expression evaluator
-/// Supports: +, -, *, /, %, ^, parentheses, integers, and floats.
+//! Lightweight recursive-descent math expression evaluator
+//! Supports: +, -, *, /, %, ^, parentheses, integers, and floats.
 
 pub fn evaluate_expression(expr: &str) -> Option<f64> {
     let clean = expr.trim();
@@ -7,15 +7,29 @@ pub fn evaluate_expression(expr: &str) -> Option<f64> {
         return None;
     }
     let tokens = tokenize(clean)?;
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-    };
+    let mut parser = Parser { tokens, pos: 0 };
     let result = parser.parse_expression()?;
-    if parser.pos == parser.tokens.len() {
+    if parser.pos == parser.tokens.len() && result.is_finite() {
         Some(result)
     } else {
         None
+    }
+}
+
+pub fn format_math_value(val: f64) -> String {
+    if !val.is_finite() {
+        return String::new();
+    }
+    if val.fract() == 0.0 && val >= i64::MIN as f64 && val <= i64::MAX as f64 {
+        format!("{}", val as i64)
+    } else {
+        let s = format!("{:.4}", val);
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" {
+            "0".to_string()
+        } else {
+            trimmed.to_string()
+        }
     }
 }
 
@@ -24,13 +38,20 @@ pub fn find_math_trigger(line: &str) -> Option<(&str, f64)> {
     for trigger in triggers {
         if let Some(idx) = line.find(trigger) {
             let expr_part = &line[idx + trigger.len()..];
-            // If it contains '=', split after '='
-            let clean_expr = if let Some(eq_idx) = expr_part.rfind('=') {
-                &expr_part[eq_idx + 1..]
-            } else {
-                expr_part
-            };
-            if let Some(val) = evaluate_expression(clean_expr) {
+            if let Some(eq_idx) = expr_part.rfind('=') {
+                let lhs = &expr_part[..eq_idx];
+                let rhs = &expr_part[eq_idx + 1..];
+                if let (Some(lhs_val), Ok(rhs_val)) =
+                    (evaluate_expression(lhs), rhs.trim().parse::<f64>())
+                    && (lhs_val - rhs_val).abs() < 1e-6
+                {
+                    // Result was already committed after '='
+                    return None;
+                }
+                if let Some(val) = evaluate_expression(rhs) {
+                    return Some((trigger, val));
+                }
+            } else if let Some(val) = evaluate_expression(expr_part) {
                 return Some((trigger, val));
             }
         }
@@ -100,7 +121,9 @@ fn tokenize(s: &str) -> Option<Vec<Token>> {
                 let start = i;
                 let mut has_dot = c == '.';
                 i += 1;
-                while i < chars.len() && (chars[i].is_ascii_digit() || (!has_dot && chars[i] == '.')) {
+                while i < chars.len()
+                    && (chars[i].is_ascii_digit() || (!has_dot && chars[i] == '.'))
+                {
                     if chars[i] == '.' {
                         has_dot = true;
                     }
@@ -256,5 +279,16 @@ mod tests {
 
         let line2 = "# Total: //! (50 + 25) * 4";
         assert_eq!(find_math_trigger(line2), Some(("//! ", 300.0)));
+
+        // Already committed result should not trigger duplicate append
+        let committed = "//= 1024 * 768 = 786432";
+        assert_eq!(find_math_trigger(committed), None);
+    }
+
+    #[test]
+    fn test_format_math_value_no_trailing_dot() {
+        assert_eq!(format_math_value(10.00001), "10");
+        assert_eq!(format_math_value(3.5), "3.5");
+        assert_eq!(format_math_value(42.0), "42");
     }
 }

@@ -3,10 +3,12 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Default, Deserialize, Clone)]
 #[allow(dead_code)]
 pub struct Config {
+    #[serde(default)]
     pub editor: EditorConfig,
+    #[serde(default)]
     pub theme: ThemeConfig,
 }
 
@@ -55,15 +57,6 @@ pub struct ThemeConfig {
     pub control_flow: String,
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            editor: EditorConfig::default(),
-            theme: ThemeConfig::default(),
-        }
-    }
-}
-
 impl Default for EditorConfig {
     fn default() -> Self {
         Self {
@@ -71,7 +64,7 @@ impl Default for EditorConfig {
             line_numbers: true,
             mouse_support: true,
             theme: "default".into(),
-            wrap: false,
+            wrap: true,
         }
     }
 }
@@ -108,7 +101,7 @@ fn default_theme() -> String {
     "default".to_string()
 }
 fn default_wrap() -> bool {
-    false
+    true
 }
 fn default_background() -> String {
     "#1e1e1e".to_string()
@@ -159,19 +152,20 @@ impl Config {
             }
         }
 
-        let mut config = if config_path.exists() {
-            if let Ok(content) = fs::read_to_string(&config_path) {
-                toml::from_str(&content).unwrap_or_else(|_| Config::default())
-            } else {
-                Config::default()
-            }
+        let mut config = if config_path.exists()
+            && let Ok(content) = fs::read_to_string(&config_path)
+        {
+            toml::from_str(&content).unwrap_or_else(|_| Config::default())
         } else {
             Config::default()
         };
 
+        config.editor.tab_size = config.editor.tab_size.clamp(1, 16);
+
         // If a specific theme is requested, load it
         if config.editor.theme != "default" {
-            config.theme = crate::theme::load_theme(&config.editor.theme);
+            config.theme = crate::theme::load_theme(&config.editor.theme)
+                .unwrap_or_default();
         }
 
         config
